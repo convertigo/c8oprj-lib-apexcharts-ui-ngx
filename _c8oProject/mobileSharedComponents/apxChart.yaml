@@ -3,15 +3,25 @@ scriptContent:
     - ↑classname: com.twinsoft.convertigo.beans.common.FormatedContent
     - com.twinsoft.convertigo.beans.common.FormatedContent: 
       →: |
-        /*Begin_c8o_CompImport*/
+        '/*Begin_c8o_CompImport*/
         /*End_c8o_CompImport*/
         /*Begin_c8o_CompDeclaration*/
+        	// #chart-stability: subscription to the chartReady output of apx-chart; see CompAfterViewInit.
+        	private apxChartReadySubscription: any = null;
         	/*End_c8o_CompDeclaration*/
         /*Begin_c8o_CompConstructor*/
         		/*End_c8o_CompConstructor*/
         /*Begin_c8o_CompInitialization*/
         		/*End_c8o_CompInitialization*/
         /*Begin_c8o_CompFinalization*/
+        		if (this.apxChartReadySubscription != null) {
+        			try {
+        				this.apxChartReadySubscription.unsubscribe();
+        			} catch (e) {
+        			}
+        			this.apxChartReadySubscription = null;
+        		}
+        		this.clearApxChartResizeTimer(this.getApxChartInstance());
         		/*End_c8o_CompFinalization*/
         /*Begin_c8o_CompChanges*/
         		this.ref.detectChanges()
@@ -23,12 +33,72 @@ scriptContent:
         /*Begin_c8o_CompAfterContentChecked*/
         		/*End_c8o_CompAfterContentChecked*/
         /*Begin_c8o_CompAfterViewInit*/
+        		// #chart-stability: (chartReady) used to be bound in the template through a generated event handler
+        		// that ended with markForCheck, so every chart creation scheduled one more change-detection pass. A
+        		// consumer whose [series] / [labels] bindings returned a new array on every pass then re-created the
+        		// chart for ever (CPU at 100 %, memory leak through the resize timer, see patchApxChartDestroy). A
+        		// programmatic subscription does not go through the template listener wrapper and schedules nothing.
+        		if (this.apxChart != null && this.apxChart.chartReady != null && typeof this.apxChart.chartReady.subscribe === "function") {
+        			this.apxChartReadySubscription = this.apxChart.chartReady.subscribe((event: any) => this.onApxChartReady(event));
+        		}
         		/*End_c8o_CompAfterViewInit*/
         /*Begin_c8o_CompAfterViewChecked*/
         		/*End_c8o_CompAfterViewChecked*/
         /*Begin_c8o_CompFunction*/
-        	/*End_c8o_CompFunction*/
+        	/** #chart-stability: former (chartReady) handler, unchanged: a chart rendered with a NaN width is re-rendered. */
+        	public onApxChartReady(event: any): void {
+        		try {
+        			this.patchApxChartDestroy(event?.chartObj);
+        			if (event?.chartObj?.el?.children?.[0]?.children?.[0]?.getAttribute("width") == "NaN") {
+        				console.log("[Component apxChart] NaN detected, we will force to re render");
+        				event.chartObj.windowResizeHandler();
+        			}
+        		} catch (e) {
+        		}
+        	}
         
+        	/** The current ApexCharts instance of the apx-chart child (signal in ng-apexcharts 1.12, chartObj before). */
+        	public getApxChartInstance(): any {
+        		const chart: any = this.apxChart;
+        		if (chart == null) {
+        			return null;
+        		}
+        		return typeof chart.chartInstance === "function" ? chart.chartInstance() : chart.chartObj;
+        	}
+        
+        	/**
+        	 * #chart-stability: ApexCharts (checked on 5.3.6) arms a 150 ms timer in _windowResize (fired by the
+        	 * ResizeObserver it puts on the parent element, redrawOnParentResize) and destroy() does not clear it.
+        	 * When a chart is destroyed and re-created within 150 ms, the timer runs update() on the DESTROYED
+        	 * instance: it renders itself again into the live container and registers event listeners that can
+        	 * never be removed, so every such zombie instance keeps its whole SVG alive. destroy() is wrapped on
+        	 * each instance so that the timer dies with the chart.
+        	 */
+        	public patchApxChartDestroy(chart: any): void {
+        		if (chart == null || chart.apxChartDestroyPatched === true || typeof chart.destroy !== "function") {
+        			return;
+        		}
+        		const originalDestroy = chart.destroy;
+        		const component = this;
+        		chart.destroy = function () {
+        			component.clearApxChartResizeTimer(this);
+        			return originalDestroy.apply(this, arguments);
+        		};
+        		chart.apxChartDestroyPatched = true;
+        	}
+        
+        	public clearApxChartResizeTimer(chart: any): void {
+        		try {
+        			const globals = chart?.w?.globals;
+        			if (globals != null && globals.resizeTimer != null) {
+        				clearTimeout(globals.resizeTimer);
+        				globals.resizeTimer = null;
+        			}
+        		} catch (e) {
+        		}
+        	}
+        	/*End_c8o_CompFunction*/
+        '
 ↓SharedComponent_Event [ngx.components.UISharedComponentEvent-1698397475706]: 
   comment: Handles lifecycle events of the shared ApexCharts component
   ↓InstallDependencies [ngx.components.UICustomAsyncAction-1698397483147]: 
@@ -344,25 +414,3 @@ scriptContent:
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
         - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.theme","prefix":"","suffix":"","custom":"","useCustom":false}}
     comment: Binds one ApexCharts option to the underlying component input
-  ↓Event [ngx.components.UIControlEvent-1729520891553]: 
-    attrName: (chartReady)
-    comment: Handles the chartReady event emitted by ApexCharts
-    eventName: (chartReady)
-    ↓CustomAsyncAction [ngx.components.UICustomAsyncAction-1729520912502]: 
-      actionValue: 
-        - xmlizable: 
-          - ↑classname: com.twinsoft.convertigo.beans.common.FormatedContent
-          - com.twinsoft.convertigo.beans.common.FormatedContent: 
-            →: |
-              		try {
-              			if(event?.chartObj?.el?.children?.[0]?.children?.[0]?.getAttribute("width") == "NaN"){
-              				console.log("[Component apxChart] NaN detected, we will force to re render");
-              				event.chartObj.windowResizeHandler();
-              			}
-              		} catch (e) {
-              		
-              		} finally {
-              			return;
-              		}
-              
-      comment: Executes custom async logic when the chart ready event is triggered
