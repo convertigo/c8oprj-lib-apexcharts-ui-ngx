@@ -433,6 +433,14 @@ Example value:
 </pre></td>
 </tr>
 <tr>
+<td>markers</td><td>Defines the points of line, area and radar series: their size and colors, and discrete entries that style one point (a color by status, the point chosen).
+Example value:
+<pre><code class="language-json">{"size":5,"discrete":[{"seriesIndex":0,"dataPointIndex":2,"fillColor":"#dc2626","strokeColor":"#ffffff","size":7}]}
+```
+
+</pre></td>
+</tr>
+<tr>
 <td>plotOptions</td><td>Defines type-specific rendering options.
 Example value:
 <pre><code class="language-json">{"bar":{"horizontal":false,"columnWidth":"50%"}}
@@ -519,6 +527,17 @@ Example value:
 ```
 
 </pre></td>
+</tr>
+</table>
+
+**events**
+
+<table>
+<tr>
+<th>name</th><th>comment</th>
+</tr>
+<tr>
+<td>PointClick</td><td>Emitted when a point, a bar or a slice is tapped, or the chart while the tooltip shows a category: { seriesIndex, dataPointIndex } (seriesIndex -1 for a category only). Once per tap; the events of the chart input are still called.</td>
 </tr>
 </table>
 

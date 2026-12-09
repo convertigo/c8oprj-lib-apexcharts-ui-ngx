@@ -4,10 +4,19 @@ scriptContent:
     - com.twinsoft.convertigo.beans.common.FormatedContent: 
       →: |
         '/*Begin_c8o_CompImport*/
+        import { NgZone } from "@angular/core";
         /*End_c8o_CompImport*/
         /*Begin_c8o_CompDeclaration*/
         	// #chart-stability: subscription to the chartReady output of apx-chart; see CompAfterViewInit.
         	private apxChartReadySubscription: any = null;
+        	// #point-click: the PointClick output. With a listener, the chart option given to apx-chart is a copy whose events
+        	// report the point touched, made once per chart object received (#chart-stability). A tap fires several ApexCharts
+        	// events (markerClick then click, dataPointSelection then click): they give one PointClick.
+        	private apxChartConfigSource: any = undefined;
+        	private apxChartConfig: any = null;
+        	private apxHoverIndex: number = -1;
+        	private apxPendingPoint: any = null;
+        	private apxPointTimer: any = null;
         	/*End_c8o_CompDeclaration*/
         /*Begin_c8o_CompConstructor*/
         		/*End_c8o_CompConstructor*/
@@ -22,6 +31,10 @@ scriptContent:
         			this.apxChartReadySubscription = null;
         		}
         		this.clearApxChartResizeTimer(this.getApxChartInstance());
+        		if (this.apxPointTimer != null) {
+        			clearTimeout(this.apxPointTimer);
+        			this.apxPointTimer = null;
+        		}
         		/*End_c8o_CompFinalization*/
         /*Begin_c8o_CompChanges*/
         		this.ref.detectChanges()
@@ -95,6 +108,99 @@ scriptContent:
         				globals.resizeTimer = null;
         			}
         		} catch (e) {
+        		}
+        	}
+        	/**
+        	 * #point-click: the chart option given to apx-chart. Without a listener of PointClick it is the chart input itself, as
+        	 * before. With one, it is a copy of it whose events also report the point touched; the events of the chart input are
+        	 * called first, as they were. The copy is kept while the chart input keeps its reference (#chart-stability: a new object
+        	 * on each change-detection pass would make apx-chart draw the chart again).
+        	 */
+        	public getApxChartConfig(): any {
+        		const chart: any = this.chart;
+        		const output: any = this.PointClick;
+        		if (chart == null || typeof chart !== "object" || output == null || output.observed !== true) {
+        			return chart;
+        		}
+        		if (this.apxChartConfigSource === chart && this.apxChartConfig != null) {
+        			return this.apxChartConfig;
+        		}
+        		const component = this;
+        		const own: any = chart.events != null && typeof chart.events === "object" ? chart.events : {};
+        		const call = (name: string, self: any, args: any) => (typeof own[name] === "function" ? own[name].apply(self, args) : undefined);
+        		const events: any = Object.assign({}, own, {
+        			dataPointSelection: function (event: any, chartContext: any, config: any) {
+        				const result = call("dataPointSelection", this, arguments);
+        				component.queueApxPointClick(config, false);
+        				return result;
+        			},
+        			markerClick: function (event: any, chartContext: any, config: any) {
+        				const result = call("markerClick", this, arguments);
+        				component.queueApxPointClick(config, false);
+        				return result;
+        			},
+        			click: function (event: any, chartContext: any, config: any) {
+        				const result = call("click", this, arguments);
+        				component.queueApxPointClick(config, true);
+        				return result;
+        			},
+        			mouseMove: function (event: any, chartContext: any, config: any) {
+        				const result = call("mouseMove", this, arguments);
+        				component.apxHoverIndex = config != null && typeof config.dataPointIndex === "number" ? config.dataPointIndex : -1;
+        				return result;
+        			},
+        			mouseLeave: function (event: any, chartContext: any, config: any) {
+        				const result = call("mouseLeave", this, arguments);
+        				component.apxHoverIndex = -1;
+        				return result;
+        			}
+        		});
+        		this.apxChartConfigSource = chart;
+        		this.apxChartConfig = Object.assign({}, chart, { events: events });
+        		return this.apxChartConfig;
+        	}
+        
+        	/**
+        	 * #point-click: a point, a bar or a slice tapped (seriesIndex and dataPointIndex), or the category under the pointer when
+        	 * the tap is on no point (a shared tooltip: seriesIndex -1). The events of one tap give one PointClick, the one that
+        	 * names a series first.
+        	 */
+        	public queueApxPointClick(config: any, fromClick: boolean): void {
+        		let dataPointIndex = config != null && typeof config.dataPointIndex === "number" ? config.dataPointIndex : -1;
+        		const seriesIndex = config != null && typeof config.seriesIndex === "number" ? config.seriesIndex : -1;
+        		if (dataPointIndex < 0 && fromClick) {
+        			dataPointIndex = this.apxHoverIndex;
+        		}
+        		if (dataPointIndex < 0) {
+        			return;
+        		}
+        		const pending = this.apxPendingPoint;
+        		if (pending == null || (pending.seriesIndex < 0 && seriesIndex >= 0)) {
+        			this.apxPendingPoint = { seriesIndex: seriesIndex, dataPointIndex: dataPointIndex };
+        		}
+        		if (this.apxPointTimer == null) {
+        			this.apxPointTimer = setTimeout(() => this.emitApxPointClick(), 0);
+        		}
+        	}
+        
+        	/** #point-click: ng-apexcharts runs the chart outside the Angular zone; the listener runs inside it, so the page updates. */
+        	public emitApxPointClick(): void {
+        		const point = this.apxPendingPoint;
+        		this.apxPendingPoint = null;
+        		this.apxPointTimer = null;
+        		if (point == null) {
+        			return;
+        		}
+        		let zone: any = null;
+        		try {
+        			zone = this.getInstance(NgZone);
+        		} catch (e) {
+        		}
+        		if (zone != null && typeof zone.run === "function") {
+        			zone.run(() => this.PointClick.emit(point));
+        		}
+        		else {
+        			this.PointClick.emit(point);
         		}
         	}
         	/*End_c8o_CompFunction*/
@@ -277,6 +383,20 @@ scriptContent:
     Example value:
     <pre><code class="language-json">{"mode":"dark","palette":"palette4"}</code></pre>
   value: null
+↓markers [ngx.components.UICompVariable-1796900000001]: 
+  comment: |
+    Defines the points of line, area and radar series: their size and colors, and discrete entries that style one point
+    (a color by status, the point chosen).
+    Example value:
+    <pre><code class="language-json">{"size":5,"discrete":[{"seriesIndex":0,"dataPointIndex":2,"fillColor":"#dc2626","strokeColor":"#ffffff","size":7}]}</code></pre>
+  value: null
+↓PointClick [ngx.components.UICompEvent-1796900000002]: 
+  attrName: PointClick
+  comment: |
+    This event is emitted when a point, a bar or a slice of the chart is tapped, or the chart itself while the tooltip
+    shows a category. The parent.out holds { seriesIndex, dataPointIndex }: the index of the series of the point (-1 when
+    the tap names a category only) and the index of the point in its series (its category). It is emitted once per tap,
+    though ApexCharts fires several events for it; the events given in the chart input are still called.
 ↓tag [ngx.components.UIElement-1698398009265]: 
   comment: Hosts the ApexCharts Angular element used by this shared component
   identifier: apxChart
@@ -286,7 +406,7 @@ scriptContent:
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.chart","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxChartConfig()
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr3 [ngx.components.UIAttribute-1698398883391]: 
     attrName: '[annotations]'
@@ -413,4 +533,11 @@ scriptContent:
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
         - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.theme","prefix":"","suffix":"","custom":"","useCustom":false}}
+    comment: Binds one ApexCharts option to the underlying component input
+  ↓attr19 [ngx.components.UIAttribute-1796900000003]: 
+    attrName: '[markers]'
+    attrValue: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
+        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.markers","prefix":"","suffix":"","custom":"","useCustom":false}}
     comment: Binds one ApexCharts option to the underlying component input
