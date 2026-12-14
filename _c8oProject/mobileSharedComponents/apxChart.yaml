@@ -17,6 +17,16 @@ scriptContent:
         	private apxHoverIndex: number = -1;
         	private apxPendingPoint: any = null;
         	private apxPointTimer: any = null;
+        	// #update-in-place: what apx-chart drew its chart with ({ chart, annotations, series, ... }), null until the chart is ready.
+        	// apx-chart (ng-apexcharts) destroys the chart and draws it again from nothing (blank, then the animation of its entry) when
+        	// any input but series changes: a point marked on a tap, a reference line that follows a field. While its chart is drawn,
+        	// apx-chart keeps these options and a change of an input updates the chart in place (updateOptions, see updateApxChartInPlace).
+        	private apxBound: any = null;
+        	private apxInputNames: string[] = ["annotations", "colors", "dataLabels", "series", "stroke", "labels", "legend", "fill", "tooltip",
+        		"plotOptions", "responsive", "xaxis", "yaxis", "grid", "states", "title", "subtitle", "theme", "markers"];
+        	// #tooltip-point-color: the tooltip given to ApexCharts, made once per tooltip object received (#chart-stability)
+        	private apxTooltipSource: any = undefined;
+        	private apxTooltip: any = null;
         	/*End_c8o_CompDeclaration*/
         /*Begin_c8o_CompConstructor*/
         		/*End_c8o_CompConstructor*/
@@ -37,6 +47,7 @@ scriptContent:
         		}
         		/*End_c8o_CompFinalization*/
         /*Begin_c8o_CompChanges*/
+        		this.updateApxChartInPlace(changes);
         		this.ref.detectChanges()
         		/*End_c8o_CompChanges*/
         /*Begin_c8o_CompDoCheck*/
@@ -60,6 +71,11 @@ scriptContent:
         /*Begin_c8o_CompFunction*/
         	/** #chart-stability: former (chartReady) handler, unchanged: a chart rendered with a NaN width is re-rendered. */
         	public onApxChartReady(event: any): void {
+        		try {
+        			this.bindApxChart(event?.chartObj);
+        		} catch (e) {
+        			this.apxBound = null;
+        		}
         		try {
         			this.patchApxChartDestroy(event?.chartObj);
         			if (event?.chartObj?.el?.children?.[0]?.children?.[0]?.getAttribute("width") == "NaN") {
@@ -117,7 +133,15 @@ scriptContent:
         	 * on each change-detection pass would make apx-chart draw the chart again).
         	 */
         	public getApxChartConfig(): any {
-        		const chart: any = this.chart;
+        		// #update-in-place: the chart option apx-chart drew with, while its chart is drawn
+        		if (this.apxBound != null) {
+        			return this.apxBound.chart;
+        		}
+        		return this.wrapApxChart(this.chart);
+        	}
+        
+        	/** #point-click: the chart option made for the chart input (see getApxChartConfig). */
+        	public wrapApxChart(chart: any): any {
         		const output: any = this.PointClick;
         		if (chart == null || typeof chart !== "object" || output == null || output.observed !== true) {
         			return chart;
@@ -202,6 +226,171 @@ scriptContent:
         		else {
         			this.PointClick.emit(point);
         		}
+        	}
+        	/**
+        	 * #update-in-place: an option given to apx-chart (name: annotations, series...): the one apx-chart drew with while its chart
+        	 * is drawn (a change is given to the chart by updateApxChartInPlace), else the input (the tooltip as wrapApxTooltip makes it).
+        	 */
+        	public getApxInput(name: string): any {
+        		if (this.apxBound != null) {
+        			return this.apxBound[name];
+        		}
+        		return this.wrapApxInput(name, (this as any)[name]);
+        	}
+        
+        	/** #update-in-place: the value given to ApexCharts for an input: the chart and the tooltip are copies, the others as they are. */
+        	public wrapApxInput(name: string, value: any): any {
+        		if (name == "chart") {
+        			return this.wrapApxChart(value);
+        		}
+        		if (name == "tooltip") {
+        			return this.wrapApxTooltip(value);
+        		}
+        		return value;
+        	}
+        
+        	/**
+        	 * #update-in-place: the chart is ready (chartReady of apx-chart): the options it was drawn with are kept, so that apx-chart
+        	 * sees no change any more; an input that changed while the chart was being made is given to it at once.
+        	 */
+        	public bindApxChart(instance: any): void {
+        		const apx: any = this.apxChart;
+        		if (instance == null || apx == null) {
+        			this.apxBound = null;
+        			return;
+        		}
+        		const bound: any = { chart: apx.chart };
+        		this.apxInputNames.forEach((name) => bound[name] = apx[name]);
+        		this.apxBound = bound;
+        		const late = ["chart"].concat(this.apxInputNames).filter((name) => this.wrapApxInput(name, (this as any)[name]) !== bound[name]);
+        		if (late.length > 0) {
+        			this.applyApxOptions(instance, late);
+        			if (this.apxBound == null) {
+        				this.ref.detectChanges();
+        			}
+        		}
+        	}
+        
+        	/**
+        	 * #update-in-place: inputs changed (ngOnChanges). While the chart is drawn, the new options are given to it (updateOptions,
+        	 * from its current paths: bars and lines move to their new place, the chart is not drawn again from nothing). Another type
+        	 * of chart, or an option added or taken away (an input null at the creation of the chart, or set to null), lets apx-chart
+        	 * draw the chart again, as before.
+        	 */
+        	public updateApxChartInPlace(changes: any): void {
+        		const instance = this.getApxChartInstance();
+        		if (this.apxBound == null || changes == null) {
+        			return;
+        		}
+        		if (instance == null || typeof instance.updateOptions !== "function") {
+        			this.apxBound = null;
+        			return;
+        		}
+        		const names = Object.keys(changes).filter((name) => name == "chart" || this.apxInputNames.indexOf(name) >= 0);
+        		if (names.length == 0) {
+        			return;
+        		}
+        		this.applyApxOptions(instance, names);
+        	}
+        
+        	public applyApxOptions(instance: any, names: string[]): void {
+        		const bound = this.apxBound;
+        		const typeOf = (chart: any) => chart != null && typeof chart === "object" ? chart.type : undefined;
+        		const removed = names.some((name) => ((this as any)[name] == null) !== (bound[name] == null));
+        		if (removed || (names.indexOf("chart") >= 0 && typeOf(this.chart) !== typeOf(bound.chart))) {
+        			this.apxBound = null;
+        			return;
+        		}
+        		const options: any = {};
+        		names.forEach((name) => {
+        			const value = this.wrapApxInput(name, (this as any)[name]);
+        			if (value != null) {
+        				options[name] = value;
+        			}
+        		});
+        		if (Object.keys(options).length == 0) {
+        			return;
+        		}
+        		const run = () => {
+        			try {
+        				const done = instance.updateOptions(options, false, true);
+        				if (done != null && typeof done.catch === "function") {
+        					done.catch((e: any) => console.log("[Component apxChart] the chart could not be updated", e));
+        				}
+        			} catch (e) {
+        				console.log("[Component apxChart] the chart could not be updated", e);
+        			}
+        		};
+        		let zone: any = null;
+        		try {
+        			zone = this.getInstance(NgZone);
+        		} catch (e) {
+        		}
+        		// ApexCharts runs outside the Angular zone, as apx-chart runs it: its animations schedule no change detection
+        		if (zone != null && typeof zone.runOutsideAngular === "function") {
+        			zone.runOutsideAngular(run);
+        		}
+        		else {
+        			run();
+        		}
+        	}
+        
+        	/**
+        	 * #tooltip-point-color: ApexCharts colors the marker of a series in a shared tooltip with the color of the series
+        	 * (w.globals.colors). For a color given as a function (a color per point), that is the color of its first point: a green
+        	 * bar showed a red dot. The tooltip given to ApexCharts is a copy whose value formatter (the one given, else the one
+        	 * ApexCharts uses then) first writes the colors of the point shown in tooltip.marker.fillColors, that ApexCharts reads for
+        	 * the markers. A tooltip that sets its own marker colors keeps them. Kept while the tooltip input keeps its reference.
+        	 */
+        	public wrapApxTooltip(tooltip: any): any {
+        		if (tooltip == null || typeof tooltip !== "object" || Array.isArray(tooltip)) {
+        			return tooltip;
+        		}
+        		if (this.apxTooltipSource === tooltip && this.apxTooltip != null) {
+        			return this.apxTooltip;
+        		}
+        		if (Array.isArray(tooltip.marker?.fillColors)) {
+        			return tooltip;
+        		}
+        		const component = this;
+        		const wrap = (y: any) => {
+        			const own = y != null && typeof y.formatter === "function" ? y.formatter : null;
+        			return Object.assign({}, y || {}, {
+        				formatter: function (value: any, opts: any) {
+        					component.setApxTooltipMarkers(opts);
+        					const w: any = opts?.w;
+        					const index = typeof opts?.seriesIndex === "number" ? opts.seriesIndex : 0;
+        					const format = own || w?.globals?.yLabelFormatters?.[index] || w?.globals?.yLabelFormatters?.[0];
+        					return typeof format === "function" ? format.apply(this, arguments) : value;
+        				}
+        			});
+        		};
+        		this.apxTooltipSource = tooltip;
+        		this.apxTooltip = Object.assign({}, tooltip, { y: Array.isArray(tooltip.y) ? tooltip.y.map(wrap) : wrap(tooltip.y) });
+        		return this.apxTooltip;
+        	}
+        
+        	/** #tooltip-point-color: the colors of the markers of the tooltip at the point shown, when a color of a series is a function. */
+        	public setApxTooltipMarkers(opts: any): void {
+        		const w: any = opts?.w;
+        		const colors: any[] = w?.config?.colors;
+        		const marker: any = w?.config?.tooltip?.marker;
+        		const point = opts?.dataPointIndex;
+        		if (marker == null || !Array.isArray(colors) || typeof point !== "number" || point < 0 || !colors.some((color) => typeof color === "function")) {
+        			return;
+        		}
+        		const series: any[] = Array.isArray(w.globals?.series) ? w.globals.series : [];
+        		marker.fillColors = series.map((data: any, index: number) => {
+        			const color = colors[index] !== undefined ? colors[index] : colors[index % colors.length];
+        			if (typeof color !== "function") {
+        				return w.globals?.colors?.[index] ?? color;
+        			}
+        			try {
+        				return color({ value: Array.isArray(data) ? data[point] : data, seriesIndex: index, dataPointIndex: point, w: w });
+        			} catch (e) {
+        				return w.globals?.colors?.[index];
+        			}
+        		});
         	}
         	/*End_c8o_CompFunction*/
         '
@@ -413,131 +602,131 @@ scriptContent:
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.annotations","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('annotations')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr4 [ngx.components.UIAttribute-1698398885609]: 
     attrName: '[colors]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.colors","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('colors')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr5 [ngx.components.UIAttribute-1698398887083]: 
     attrName: '[dataLabels]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.dataLabels","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('dataLabels')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr [ngx.components.UIAttribute-1698398044417]: 
     attrName: '[series]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.series","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('series')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr6 [ngx.components.UIAttribute-1698398888239]: 
     attrName: '[stroke]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.stroke","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('stroke')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr7 [ngx.components.UIAttribute-1698398889076]: 
     attrName: '[labels]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.labels","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('labels')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr8 [ngx.components.UIAttribute-1698398889916]: 
     attrName: '[legend]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.legend","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('legend')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr9 [ngx.components.UIAttribute-1698398890570]: 
     attrName: '[fill]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.fill","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('fill')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr10 [ngx.components.UIAttribute-1698398891596]: 
     attrName: '[tooltip]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.tooltip","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('tooltip')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr11 [ngx.components.UIAttribute-1698398892378]: 
     attrName: '[plotOptions]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.plotOptions","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('plotOptions')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr12 [ngx.components.UIAttribute-1698398893278]: 
     attrName: '[responsive]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.responsive","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('responsive')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr13 [ngx.components.UIAttribute-1698398894118]: 
     attrName: '[xaxis]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.xaxis","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('xaxis')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr14 [ngx.components.UIAttribute-1698398894997]: 
     attrName: '[yaxis]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.yaxis","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('yaxis')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr15 [ngx.components.UIAttribute-1698398895769]: 
     attrName: '[grid]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.grid","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('grid')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr16 [ngx.components.UIAttribute-1698398896473]: 
     attrName: '[states]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.states","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('states')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr2 [ngx.components.UIAttribute-1698398049470]: 
     attrName: '[title]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.title","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('title')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr17 [ngx.components.UIAttribute-1698398897159]: 
     attrName: '[subtitle]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.subtitle","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('subtitle')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr18 [ngx.components.UIAttribute-1698398897882]: 
     attrName: '[theme]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.theme","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('theme')
     comment: Binds one ApexCharts option to the underlying component input
   ↓attr19 [ngx.components.UIAttribute-1796900000003]: 
     attrName: '[markers]'
     attrValue: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.ngx.components.MobileSmartSourceType
-        - MobileSmartSourceType: source:{"filter":"Shared","project":"libApexCharts","input":"","model":{"data":[{"priority":1698397436502,"regular":true}],"path":"?.markers","prefix":"","suffix":"","custom":"","useCustom":false}}
+        - MobileSmartSourceType: script:this.getApxInput('markers')
     comment: Binds one ApexCharts option to the underlying component input
